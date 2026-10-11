@@ -12,16 +12,16 @@ use core::{marker::PhantomData, mem::MaybeUninit};
 use abs_mm::CoreAlloc;
 #[cfg(feature = "rt-tokio")]
 use anyhow::{Result, anyhow};
-use mptp_core::x_deps::mm_ptr;
-use mptp_core::{PrepareCtx, RingBuffs, TrPrepFactory};
 use mm_ptr::Owned;
 use mm_ptr::x_deps::abs_mm;
-use smux_v1::x_deps::abs_buff;
+use mptp_core::x_deps::mm_ptr;
+use mptp_core::{ClientPrepCtx, RingBuffs, ServingPrepCtx, TrPrepFactory};
 #[cfg(feature = "rt-tokio")]
 use smux_v1::handshake::{
     agent::{AcceptAllEntries, HandshakeAgent},
     opts::BasicOpts,
 };
+use smux_v1::x_deps::abs_buff;
 
 use smux_v1::{
     connection::{DefaultConnCfg, MuxChanBuffOwnedBy, MuxConnection},
@@ -110,19 +110,21 @@ pub fn make_channel_buffs_() -> (DemoRingBuff, DemoRingBuff) {
     )
 }
 
-/// 本 demo 的 ring 准备工厂：固定容量，每次调用都新分配一对。
+/// 客户端侧的 ring 准备工厂：固定容量，每次调用都新分配一对。
 ///
-/// 客户端与服务端共用它——`abs_smux` 对两端的 ring 内存契约本来就是同一个，本 demo 也
-/// 不区分上下文；真实实现会在 `with_ctx` 里按 dock / 角色挑内存池与容量。
-/// 泛型参数是传输的两个半边：本 demo 的工厂对每一组 `(Tx, Rx)` 各实现一次，
-/// 因此它是「按半边参数化」的类型，而不是一个对所有配置通用的 ZST。
-pub struct DemoPrepFactory<Tx, Rx>(PhantomData<fn() -> (Tx, Rx)>);
+/// 两端**各有一个**：环境类型不同（`ClientPrepCtx` / `ServingPrepCtx`），而工厂的
+/// `type Ctx<'a>` 是 GAT、只能是一个类型，所以一个工厂类型只服务一端。
+///
+/// 泛型参数是传输的两个半边：环境要按 `DemoMuxCfg<Tx, Rx>` 参数化，工厂类型因此也带上它们。
+pub struct DemoClientPrepFactory<Tx, Rx>(PhantomData<fn() -> (Tx, Rx)>);
 
-impl<Tx, Rx> TrPrepFactory<DemoMuxCfg<Tx, Rx>> for DemoPrepFactory<Tx, Rx>
+impl<Tx, Rx> TrPrepFactory for DemoClientPrepFactory<Tx, Rx>
 where
     Tx: 'static + TrBuffWrite<u8>,
     Rx: 'static + TrBuffRead<u8>,
 {
+    type Ctx<'a> = ClientPrepCtx<'a, DemoMuxCfg<Tx, Rx>>;
+
     type RingBuff = DemoRingBuff;
 
     type Prep = RingBuffs<Self::RingBuff>;
@@ -130,8 +132,8 @@ where
     /// 本 demo 的准备永不失败；`Infallible` 把「不会失败」写进类型。
     type Err = core::convert::Infallible;
 
-    fn with_ctx(_ctx: &PrepareCtx<DemoMuxCfg<Tx, Rx>>) -> Self {
-        DemoPrepFactory(PhantomData)
+    fn with_ctx(_ctx: &Self::Ctx<'_>) -> Self {
+        DemoClientPrepFactory(PhantomData)
     }
 
     fn prepare_async<'f>(
@@ -140,16 +142,63 @@ where
     where
         Self: 'f,
     {
-        PrepareChannelBuffsAsync::new(self)
+        PrepareClientBuffsAsync::new(self)
     }
 }
 
-/// `DemoPrepFactory::prepare_async` 的 step 函数。
+/// 服务端侧的 ring 准备工厂，形状与客户端那份一致。
+pub struct DemoServingPrepFactory<Tx, Rx>(PhantomData<fn() -> (Tx, Rx)>);
+
+impl<Tx, Rx> TrPrepFactory for DemoServingPrepFactory<Tx, Rx>
+where
+    Tx: 'static + TrBuffWrite<u8>,
+    Rx: 'static + TrBuffRead<u8>,
+{
+    type Ctx<'a> = ServingPrepCtx<'a, DemoMuxCfg<Tx, Rx>>;
+
+    type RingBuff = DemoRingBuff;
+
+    type Prep = RingBuffs<Self::RingBuff>;
+
+    type Err = core::convert::Infallible;
+
+    fn with_ctx(_ctx: &Self::Ctx<'_>) -> Self {
+        DemoServingPrepFactory(PhantomData)
+    }
+
+    fn prepare_async<'f>(
+        &'f mut self,
+    ) -> impl TrMayCancel<'f, MayCancelOutput = Result<Self::Prep, Self::Err>>
+    where
+        Self: 'f,
+    {
+        PrepareServingBuffsAsync::new(self)
+    }
+}
+
+/// `DemoClientPrepFactory::prepare_async` 的 step 函数。
 // `'f` 虽可省略，但宏要求被包装的 `async fn` 显式声明所需生命周期。
 #[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(PrepareChannelBuffs, pub, new(pub(crate)))]
-async fn prepare_channel_buffs_async_<'f, Tx, Rx, TyTok>(
-    _factory: &'f mut DemoPrepFactory<Tx, Rx>,
+#[gen_may_cancel_future(PrepareClientBuffs, pub, new(pub(crate)))]
+async fn prepare_client_buffs_async_<'f, Tx, Rx, TyTok>(
+    _factory: &'f mut DemoClientPrepFactory<Tx, Rx>,
+    cancel: TyTok,
+) -> Result<RingBuffs<DemoRingBuff>, core::convert::Infallible>
+where
+    Tx: 'static + TrBuffWrite<u8>,
+    Rx: 'static + TrBuffRead<u8>,
+    TyTok: TrCancellationToken,
+{
+    let _ = cancel;
+    let (tx_buff, rx_buff) = make_channel_buffs_();
+    Result::Ok(RingBuffs::new(tx_buff, rx_buff))
+}
+
+/// `DemoServingPrepFactory::prepare_async` 的 step 函数。
+#[allow(clippy::needless_lifetimes)]
+#[gen_may_cancel_future(PrepareServingBuffs, pub, new(pub(crate)))]
+async fn prepare_serving_buffs_async_<'f, Tx, Rx, TyTok>(
+    _factory: &'f mut DemoServingPrepFactory<Tx, Rx>,
     cancel: TyTok,
 ) -> Result<RingBuffs<DemoRingBuff>, core::convert::Infallible>
 where

@@ -15,12 +15,12 @@ use abs_buff::{
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 use abs_mm::CoreAlloc;
 use abs_smux::{
-    chan::TrChannelHandle,
+    chan::{TrChannelHalf, TrChannelHandle},
     conn::{TrChannelListener, TrDockBinding},
 };
 use anyhow::{Result, anyhow};
 use mptp_core::{
-    PeerRole, PrepareCtx, TrPrepFactory,
+    ServingPrepCtx, TrPrepFactory,
     access_method::AccessMethod,
     messaging::{Nothing, Request, Response},
     routing::prefix_router::Router,
@@ -35,7 +35,7 @@ use mptp_core::{
 use mm_ptr::x_deps::abs_mm;
 use smux_v1::x_deps::{abs_buff, abs_smux, mm_ptr};
 
-use crate::mux_::{DemoConn, DemoPrepFactory, K_LISTEN_RESERVE};
+use crate::mux_::{DemoConn, DemoServingPrepFactory, K_LISTEN_RESERVE};
 
 /// 本 demo 的资源分配约定（服务端侧）。
 pub struct DemoServingAllocCfg;
@@ -58,7 +58,7 @@ where
 
     type AllocCfg = DemoServingAllocCfg;
 
-    type DefaultPrepFactory = DemoPrepFactory<Tx, Rx>;
+    type DefaultPrepFactory = DemoServingPrepFactory<Tx, Rx>;
 
     type Request = Request<Nothing, Nothing>;
 
@@ -162,12 +162,14 @@ where
         .await
         .map_err(|err| anyhow!("等待入向建流失败: {err}"))?;
 
-    // 最终裁决：用这条子流的上下文构造工厂，再让它生产一份准备器。
+    // 最终裁决：用这条子流的环境构造工厂，再让它生产一份准备器。
     //
-    // 这里是自写的 accept 流程，所以上下文用 `PrepareCtx::of_handle` 从句柄取——它保证
-    // dock 描述的就是当前这条子流；框架的 `Server::serve_listener_async` 会代劳这一步。
-    let ctx = PrepareCtx::of_handle(&handle, PeerRole::Responder);
-    let mut factory = DemoPrepFactory::<Tx, Rx>::with_ctx(&ctx);
+    // 这里是自写的 accept 流程，所以环境要用公开的 `ServingPrepCtx` 自己造：两个 dock 由
+    // `TrChannelHalf` 按值给出，先落在局部变量里再借；框架的
+    // `Server::serve_listener_async` 会代劳这一步。
+    let (local_dock, remote_dock) = (handle.local_dock(), handle.remote_dock());
+    let ctx = ServingPrepCtx::new(&local_dock, &remote_dock);
+    let mut factory = DemoServingPrepFactory::<Tx, Rx>::with_ctx(&ctx);
     let prepare = factory
         .prepare_async()
         .may_cancel_with(NonCancellableToken::new())

@@ -18,8 +18,7 @@ use abs_buff::{
 use abs_cancel::{NonCancellableToken, TrMayCancel};
 use abs_mm::CoreAlloc;
 use anyhow::{Result, anyhow};
-use mm_ptr::Shared;
-use mm_ptr::x_deps::abs_mm;
+use mm_ptr::{Shared, x_deps::abs_mm};
 use mptp_core::{
     access_method::AccessMethod,
     client::{Client, TrClienAllocConfig, TrClient, TrSession, config::TrClientConfig},
@@ -31,11 +30,11 @@ use smux_v1::{
     x_deps::{abs_buff, mm_ptr},
 };
 
-use crate::mux_::{DemoConn, DemoPrepFactory};
+use crate::mux_::{DemoClientPrepFactory, DemoConn};
 
 /// 本 demo 的资源分配约定（客户端侧）。
 ///
-/// 只回答「哪个位置用哪个 allocator」：ring 内存的来源由 [`DemoPrepFactory`] 负责。
+/// 只回答「哪个位置用哪个 allocator」：ring 内存的来源由 [`DemoClientPrepFactory`] 负责。
 pub struct DemoClientAllocCfg;
 
 impl TrClienAllocConfig for DemoClientAllocCfg {
@@ -58,7 +57,7 @@ where
 
     type AllocCfg = DemoClientAllocCfg;
 
-    type DefaultPrepFactory = DemoPrepFactory<Tx, Rx>;
+    type DefaultPrepFactory = DemoClientPrepFactory<Tx, Rx>;
 
     type SharedConn = Shared<DemoConn<Tx, Rx>, CoreAlloc>;
 
