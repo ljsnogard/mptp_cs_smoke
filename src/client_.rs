@@ -31,23 +31,17 @@ use smux_v1::{
     x_deps::{abs_buff, mm_ptr},
 };
 
-use crate::mux_::{DemoConn, DemoRingBuff, K_CHANNEL_CAP, make_channel_buffs_};
+use crate::mux_::{DemoConn, DemoPrepFactory};
 
 /// 本 demo 的资源分配约定（客户端侧）。
+///
+/// 只回答「哪个位置用哪个 allocator」：ring 内存的来源由 [`DemoPrepFactory`] 负责。
 pub struct DemoClientAllocCfg;
 
 impl TrClienAllocConfig for DemoClientAllocCfg {
     type SharedConnAlloc = CoreAlloc;
 
     type RingAlloc = CoreAlloc;
-
-    type RingBuff = DemoRingBuff;
-
-    const RING_CAPACITY: usize = K_CHANNEL_CAP;
-
-    fn make_ring_buffs() -> (Self::RingBuff, Self::RingBuff) {
-        make_channel_buffs_()
-    }
 }
 
 /// 本 demo 的客户端配置。
@@ -63,6 +57,8 @@ where
     type MuxConn = DemoConn<Tx, Rx>;
 
     type AllocCfg = DemoClientAllocCfg;
+
+    type DefaultPrepFactory = DemoPrepFactory<Tx, Rx>;
 
     type SharedConn = Shared<DemoConn<Tx, Rx>, CoreAlloc>;
 

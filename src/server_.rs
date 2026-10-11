@@ -20,11 +20,12 @@ use abs_smux::{
 };
 use anyhow::{Result, anyhow};
 use mptp_core::{
+    PeerRole, PrepareCtx, TrPrepFactory,
     access_method::AccessMethod,
     messaging::{Nothing, Request, Response},
     routing::prefix_router::Router,
     serving::{
-        ServingRingPrepare, TrServingAllocConfig, TrServingConfig,
+        TrServingAllocConfig, TrServingConfig,
         config::{ChannelRx, ChannelTx, DockBinding},
         handler::{FlowCtrl, HandlerChain, HandlerError, TrReqHandler},
         server::{Server, SessionContext},
@@ -34,7 +35,7 @@ use mptp_core::{
 use mm_ptr::x_deps::abs_mm;
 use smux_v1::x_deps::{abs_buff, abs_smux, mm_ptr};
 
-use crate::mux_::{DemoConn, DemoRingBuff, K_CHANNEL_CAP, K_LISTEN_RESERVE, make_channel_buffs_};
+use crate::mux_::{DemoConn, DemoPrepFactory, K_LISTEN_RESERVE};
 
 /// 本 demo 的资源分配约定（服务端侧）。
 pub struct DemoServingAllocCfg;
@@ -43,14 +44,6 @@ impl TrServingAllocConfig for DemoServingAllocCfg {
     type SharedConnAlloc = CoreAlloc;
 
     type RingAlloc = CoreAlloc;
-
-    type RingBuff = DemoRingBuff;
-
-    const RING_CAPACITY: usize = K_CHANNEL_CAP;
-
-    fn make_ring_buffs() -> (Self::RingBuff, Self::RingBuff) {
-        make_channel_buffs_()
-    }
 }
 
 /// 本 demo 的服务端配置。
@@ -64,6 +57,8 @@ where
     type MuxConn = DemoConn<Tx, Rx>;
 
     type AllocCfg = DemoServingAllocCfg;
+
+    type DefaultPrepFactory = DemoPrepFactory<Tx, Rx>;
 
     type Request = Request<Nothing, Nothing>;
 
@@ -167,9 +162,17 @@ where
         .await
         .map_err(|err| anyhow!("等待入向建流失败: {err}"))?;
 
-    // 最终裁决：本端当场交出两块 ring 内存。
-    let (tx_buff, rx_buff) = <DemoServingAllocCfg as TrServingAllocConfig>::make_ring_buffs();
-    let prepare = ServingRingPrepare::new(tx_buff, rx_buff);
+    // 最终裁决：用这条子流的上下文构造工厂，再让它生产一份准备器。
+    //
+    // 这里是自写的 accept 流程，所以上下文用 `PrepareCtx::of_handle` 从句柄取——它保证
+    // dock 描述的就是当前这条子流；框架的 `Server::serve_listener_async` 会代劳这一步。
+    let ctx = PrepareCtx::of_handle(&handle, PeerRole::Responder);
+    let mut factory = DemoPrepFactory::<Tx, Rx>::with_ctx(&ctx);
+    let prepare = factory
+        .prepare_async()
+        .may_cancel_with(NonCancellableToken::new())
+        .await
+        .map_err(|err| anyhow!("准备 ring 内存失败: {err}"))?;
     // 欢迎信息当前不由 MPTP 使用（上游按空载荷发出）。
     let mut welcome: &mut [u8] = &mut [];
     let (tx, rx) = handle

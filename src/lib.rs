@@ -120,8 +120,8 @@ pub use cli::{K_HELP, PeerOptions, Role, RuntimeSel, parse_env_args};
 // 「配置层错误」这个关联类型，本 crate 也就没有理由再导出一个没有使用者的错误类型。
 pub use client_::{DemoClientAllocCfg, DemoClientCfg, run_client_};
 pub use mux_::{
-    DemoConn, DemoMuxCfg, DemoRingBuff, K_CHANNEL_CAP, K_LISTEN_DOCK, K_LISTEN_RESERVE,
-    build_conn_,
+    DemoConn, DemoMuxCfg, DemoPrepFactory, DemoRingBuff, K_CHANNEL_CAP, K_LISTEN_DOCK,
+    K_LISTEN_RESERVE, build_conn_,
 };
 #[cfg(feature = "rt-tokio")]
 pub use mux_::{LocalConn, connect_pair_};

@@ -39,7 +39,7 @@ use abs_smux::{
     dock::TrDock,
 };
 use mptp_core::{
-    serving::ServingRingPrepare,
+    RingBuffs,
     x_deps::{abs_buff_stdio_adapt, abs_cancel, abs_smux},
 };
 use mptp_smux_contract::loopback_::{connect_pair_, dock_, make_channel_buffs_};
@@ -100,7 +100,7 @@ async fn fin_wakes_blocked_sync_reader_() -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!("被动方等待入向建流失败: {err}"))?;
             let (tx_buff, rx_buff) = make_channel_buffs_();
-            let prepare = ServingRingPrepare::new(tx_buff, rx_buff);
+            let prepare = RingBuffs::new(tx_buff, rx_buff);
             let mut welcome: &mut [u8] = &mut [];
             let (_stx, mut srx) = handle
                 .accept_async(&mut welcome, prepare)
@@ -142,7 +142,7 @@ async fn fin_wakes_blocked_sync_reader_() -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!("主动方开子流失败: {err}"))?;
             let (tx_buff, rx_buff) = make_channel_buffs_();
-            let prepare = ServingRingPrepare::new(tx_buff, rx_buff);
+            let prepare = RingBuffs::new(tx_buff, rx_buff);
             let mut welcome: &mut [u8] = &mut [];
             let (ctx, _crx) = handle
                 .accept_async(&mut welcome, prepare)

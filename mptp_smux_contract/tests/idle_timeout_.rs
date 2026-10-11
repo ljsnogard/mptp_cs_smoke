@@ -34,7 +34,7 @@ use abs_smux::{
     dock::TrDock,
 };
 use mptp_core::{
-    serving::ServingRingPrepare,
+    RingBuffs,
     x_deps::{abs_cancel, abs_smux},
 };
 use mptp_smux_contract::loopback_::{connect_pair_, dock_, make_channel_buffs_};
@@ -79,10 +79,7 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_timeout_sends_two_closes_to_peer_() -> anyhow::Result<()> {
     // 两端用**不同**的协商项：主动方 1 秒先超时，被动方 10 秒。
-    let pair = connect_pair_(
-        opts_for_(K_ACTIVE_TIMEOUT),
-        opts_for_(K_PASSIVE_TIMEOUT),
-    )?;
+    let pair = connect_pair_(opts_for_(K_ACTIVE_TIMEOUT), opts_for_(K_PASSIVE_TIMEOUT))?;
 
     // 被动方：bind → listen → accept，然后在窗口内轮询「对端不再发送」。
     let passive = pair.passive_.clone();
@@ -104,7 +101,7 @@ async fn idle_timeout_sends_two_closes_to_peer_() -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!("被动方等待入向建流失败: {err}"))?;
             let (tx_buff, rx_buff) = make_channel_buffs_();
-            let prepare = ServingRingPrepare::new(tx_buff, rx_buff);
+            let prepare = RingBuffs::new(tx_buff, rx_buff);
             let mut welcome: &mut [u8] = &mut [];
             let (_stx, srx) = handle
                 .accept_async(&mut welcome, prepare)
@@ -140,7 +137,7 @@ async fn idle_timeout_sends_two_closes_to_peer_() -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!("主动方开子流失败: {err}"))?;
             let (tx_buff, rx_buff) = make_channel_buffs_();
-            let prepare = ServingRingPrepare::new(tx_buff, rx_buff);
+            let prepare = RingBuffs::new(tx_buff, rx_buff);
             let mut welcome: &mut [u8] = &mut [];
             let (_ctx, _crx) = handle
                 .accept_async(&mut welcome, prepare)
@@ -154,7 +151,9 @@ async fn idle_timeout_sends_two_closes_to_peer_() -> anyhow::Result<()> {
 
     let _ = client;
     let (observed, reason) = server.await??;
-    let reason_text = reason.as_deref().unwrap_or("<本端没有 abort_reason，即不是本地拆的>");
+    let reason_text = reason
+        .as_deref()
+        .unwrap_or("<本端没有 abort_reason，即不是本地拆的>");
     assert!(
         observed,
         "主动方空闲超时（{K_ACTIVE_TIMEOUT:?}）拆流后 {K_WATCH:?} 内，被动方没有被唤醒\
