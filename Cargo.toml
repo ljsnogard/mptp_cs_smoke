@@ -26,3 +26,8 @@ gen_mcf2 = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 [dev-dependencies]
 # 测试里手动编码 / 解码宏生成的 body enum，验证客户端与服务端共享同一线上形状。
 mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
+
+# core 的 body 发送用 `buffex::ring`；这里与 mptp_rpc workspace 用同一条 patch，
+# 保证 `abs_buff` / `buffex` 与 `mptp_smux` 看到的是同一个 crate 实例。
+[patch."https://gitee.com/lino_snsalias/buffex.rs.git"]
+abs_buff = { path = "../buffex.rs/abs_buff" }
