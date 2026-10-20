@@ -1,128 +1,92 @@
 # mptp_cs_smoke
 
-`rpc_svc_macro` 的宏展开演示场地。
+一个 **compio + Unix domain socket** 的 RPC 客户端/服务端示例，协议场景与
+[`rpc_demo`](../mptp_rpc/rpc_demo) 相同：workspace / session 两个 service，`ApiV1` 同时
+包含两者，`ApiV2` 只包含 workspace。
 
-这个 crate 以前是 `mptp_core` 的端到端冒烟；那套代码已经移除（git 历史保留）。现在它只做
-一件事：**按 `rpc_demo` 的场景定义 workspace / session 两个 service trait，让
-`#[rpc(service = "...")]` 生成模板代码，再用 `cargo expand` 观察生成结果。**
-
-不建立真实连接，不选运行时，也不依赖已经消失的 `mptp_core`。真实 UDS + MPTP 链路仍由
-[`rpc_demo`](../mptp_rpc/rpc_demo) 覆盖。
+客户端代理、body enum、服务端 dispatch、worker 与 interface 契约全部由
+[`rpc_svc_macro`](../mptp_rpc/rpc_svc_macro) 生成；客户端和服务端各自是独立进程。
 
 ---
 
-## 1. 场景
+## 1. 怎么跑
 
-与 `rpc_demo` 的 `protocol_.rs` 相同：
+需要 Nightly 工具链（`#![feature(impl_trait_in_assoc_type)]`），以及同仓的 `mptp_rpc`、
+`buffex.rs` 路径依赖。
 
-- 业务载体：`Workspace { id, name }`、`Session { id, workspace_id, title }`；
-- 工作区 service：`create_workspace` / `list_workspaces` / `get_workspace` /
-  `rename_workspace` / `delete_workspace`；
-- 会话 service：`create_session` / `list_sessions` / `get_session` /
-  `rename_session` / `delete_session`；
-- interface：`ApiV1 = "api/v1"`、`ApiV2 = "api/v2"`（interface 宏尚未实现，仍手写
-  `TrRpcInterface`）。
+```console
+$ MPTP_CARGO_OFFLINE=--offline just demo
+```
 
-带宏的 service 定义见 [`src/lib.rs`](src/lib.rs)：
+也可以分两个终端：
+
+```console
+# 终端 1
+$ just server /tmp/mptp_cs_smoke.sock
+
+# 终端 2
+$ just client /tmp/mptp_cs_smoke.sock
+```
+
+其余配方：
+
+```console
+$ just check
+$ just test
+$ just clippy
+```
+
+## 2. 协议层
+
+[`src/lib.rs`](src/lib.rs) 只写用户真正要写的东西：
 
 ```rust
 #[rpc(service = "workspace")]
-pub trait WorkspaceService: Send + Sync {
-    fn create_workspace(
-        &self,
-        name: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Workspace>>;
-    // ...
-}
+pub trait WorkspaceService { /* create / list / get / rename / delete */ }
+
+#[rpc(service = "session")]
+pub trait SessionService { /* create / list / get / rename / delete */ }
+
+#[rpc(path = "api/v1", services = [WorkspaceService, SessionService])]
+pub struct ApiV1;
+
+#[rpc(path = "api/v2", services = [WorkspaceService])]
+pub struct ApiV2;
 ```
 
 宏负责：
 
-- 注入 `const SERVICE_PATH: &'static str = "workspace";`；
-- 生成隐藏模块 `__rpc_service_WorkspaceService` 里的 owned body enum `Call`；
-- 生成 `impl WorkspaceService for ClientProxy<'_, C, I>`；
-- 生成服务端 `dispatch_async`。
+- 两个 service 的 `SERVICE_PATH`、owned body enum、客户端代理 impl、服务端 dispatch；
+- 每 service 的 `Worker`（有界队列 + `route()` + `run_async()`）；
+- 两个 interface 的 `TrRpcInterface` / `ServiceSelector` / `workers(...)`。
 
-用户仍然负责业务实现（`impl WorkspaceService for WorkspaceServiceImpl`）。集成测试里用
-`gen_mcf2` 造了 `MockWorkspaceService` / `MockSessionService`，证明生成代码能与真实用户
-实现一起编译。
+## 3. 传输与运行时
 
-## 2. 怎么跑
+[`src/conn.rs`](src/conn.rs) 把 compio 的 `UnixStream` 接到 `buffex_compio_adapt` 的
+`BuffRead` / `BuffWrite`，再握手成 `smux_v1` 连接。
 
-前置：Nightly 工具链（`#![feature(impl_trait_in_assoc_type)]`），以及同仓的
-`mptp_rpc` 路径依赖。本机 cargo 的 git 缓存若只读，请带离线开关：
+- [`src/server.rs`](src/server.rs) 实现两个 service，注册 `ApiV1` 与 `ApiV2` 的 worker 组；
+- [`src/client.rs`](src/client.rs) 用宏生成的代理跑一轮 workspace / session CRUD，再通过
+  `ApiV2` 验证多 interface 路由。
 
-```console
-$ MPTP_CARGO_OFFLINE=--offline just test
-```
+## 4. 验收与根因
 
-```console
-$ just test
-$ just check
-$ just clippy
-```
-
-`cargo test` 会运行 3 个 `#[test]`：service 路径组合、workspace body enum 编解码、
-session body enum 编解码；此外测试文件里还有客户端代理与服务端 dispatch 的编译期检查
-（它们不一定被运行时调用，但必须编译通过）。
-
-## 3. 观察宏展开
-
-```console
-$ just expand
-```
-
-脚本优先调用 `cargo expand`；如果本机没装 `cargo-expand`，会回退到 nightly 自带的
-`cargo rustc -- -Zunpretty=expanded`，展开的是同一份宏。
-
-输出固定写到：
+`just demo` 会完成 11 条 RPC：
 
 ```text
-.tmp/expanded_rpc_services.rs
+创建 workspace -> ...
+...
+通过 ApiV2 再列一次 workspace -> []
 ```
 
-展开后的关键片段摘要见 [EXPANSION.md](EXPANSION.md)。
+实现过程中暴露过一个真实问题：同一连接第二次 RPC 会卡在建流阶段。根因不在
+compio 适配器，而在 `mptp_smux` 的 worker 收尾 `drain`：
 
-脚本会检查展开结果里是否包含：
+- 请求体是 chunked 编码，MessagePack 解码器解完值后会留下 2 字节的零终止块；
+- 旧的 `drain_to_eof_inner_async_` 只用 `iter_slices()` 看一眼段就 drop，段内消费量没有
+  推进，于是同一段被无限读回；
+- 该 worker 在 compio 的单线程运行时上忙转，饿死了 smux 的解复用 / 复用循环，第二次
+  `ACCEPT` 发不出去。
 
-- `SERVICE_PATH`；
-- `__rpc_service_WorkspaceService` / `__rpc_service_SessionService`；
-- `"workspace"` / `"session"`；
-- `ClientProxy`。
-
-想看 `cargo expand` 原版输出，可先装工具：
-
-```console
-$ cargo install cargo-expand --locked
-$ just expand
-```
-
-展开后重点看这几块：
-
-```text
-pub trait WorkspaceService: Send + Sync {
-    const SERVICE_PATH: &'static str = "workspace";
-    // 用户写的方法原样保留
-}
-
-pub mod __rpc_service_WorkspaceService {
-    pub enum Call { create_workspace { name: String }, ... }
-    pub fn dispatch_async<...>(...) -> impl TrMayCancel<...>
-}
-
-impl<'__a, __C, __I> WorkspaceService for ClientProxy<'__a, __C, __I> {
-    fn create_workspace(...) { /* 构造 Call，调用 call_unary_async */ }
-}
-```
-
-## 4. 与 `rpc_demo` 的差异与限制
-
-- **错误类型**：`rpc_demo` 用自定义 `ServiceError`；宏要求统一使用
-  `core_rpc_mptp_smux_v1::RpcResult` / `RpcError`。业务错误可放进
-  `RpcError::Service { status, message }`。
-- **body enum**：`denco_macro` 当前不支持带生命周期参数的派生类型，所以客户端与服务端
-  共用一个 owned body enum；`&str` / `&[u8]` / `&String` / `&Vec<u8>` / `&Copy` 标量会在
-  客户端转成 owned 字段。本 demo 的 `rpc_demo` 同款方法参数全是 owned，因此不受影响。
-- **interface 宏 / router / worker**：尚未实现。这里只能验证到 service 宏生成的客户端
-  impl 与单次调用 dispatch；真正注册到 `MptpServer` 的两级路由仍是 `rpc_demo` 的手写版本。
-- **变体顺序**：body enum 的变体顺序由方法声明顺序决定；稳定协议上只应在末尾追加方法。
+修复方式是在丢弃前用 `move_items_to_buff` 把段真正搬进栈上暂存，推进消费量。修复后
+11 条 RPC、两个 interface 都能在同一条连接上完成。

@@ -2,26 +2,34 @@
 name = "mptp_cs_smoke"
 version = "0.1.0"
 edition = "2024"
-description = "rpc_svc_macro 的宏展开演示：用宏重建 rpc_demo 的 workspace / session services。"
+description = "用 rpc_svc_macro 在 compio + UDS 上搭建的 RPC 客户端/服务端示例。"
 readme = "README.md"
 publish = false
 
-# 本 crate 是独立 workspace。旧的 mptp_core 端到端冒烟代码已移除（git 历史保留）；
-# 这里只保留宏演示所需的协议层，不依赖任何传输 / 运行时。
+# 本 crate 是独立 workspace：协议层走宏，传输层固定为 compio + Unix domain socket。
 [workspace]
 members = ["."]
 
 [dependencies]
-# RPC 运行时契约与 service 宏。两者都是本机 mptp_rpc workspace 的成员。
-core_rpc_mptp_smux_v1 = { path = "../mptp_rpc/core_rpc_mptp_smux_v1", default-features = false }
+# RPC 运行时契约与宏。两者都是本机 mptp_rpc workspace 的成员。
+core_rpc_mptp_smux_v1 = { path = "../mptp_rpc/core_rpc_mptp_smux_v1", default-features = false, features = ["rt-compio"] }
+mptp_smux = { path = "../mptp_rpc/mptp_smux" }
 rpc_svc_macro = { path = "../mptp_rpc/rpc_svc_macro" }
 
-# 协议端的业务类型派生与取消契约。denco 派生展开后会引用 `abs_denco` / `abs_cancel` /
-# `gen_mcf2`，所以这三个名字必须在本 crate 的作用域里可用。
+# UDS + smux_v1 + compio 设备适配。
+smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
+buffex_compio_adapt = { path = "../buffex.rs/buffex_compio_adapt" }
+
+mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2.0" }
+
+# 业务类型的 denco 派生、取消契约，以及服务端 step 函数的 gen_mcf2。
 abs_cancel = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
 abs_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
 denco_macro = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
 gen_mcf2 = { git = "https://gitee.com/lino_snsalias/cancel_rs.git" }
+
+compio = { version = "0.19.*", features = ["macros", "net", "runtime", "time"] }
+anyhow = "1"
 
 [dev-dependencies]
 # 测试里手动编码 / 解码宏生成的 body enum，验证客户端与服务端共享同一线上形状。

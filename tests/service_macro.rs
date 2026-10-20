@@ -1,20 +1,12 @@
-//! `rpc_svc_macro` 在 rpc_demo 同款 workspace / session 场景下的集成测试。
+//! 协议层与宏生成的编译 / 行为测试。
 //!
-//! 测试不建立真实连接；它验证：
+//! 真实收发由同 crate 的 `server` / `client` 二进制通过 compio + UDS 覆盖；这里验证
+//! interface 路径、两个 service 的 body enum 编解码，以及生成代码与用户实现的类型配合。
 //!
-//! 1. 宏注入的 `SERVICE_PATH` 与手写 interface 路径能组合出正确 location；
-//! 2. 宏生成的 owned body enum 能编码 / 解码；
-//! 3. 客户端代理实现了两个 service trait；
-//! 4. 服务端 dispatch 的签名与 body 能通过类型检查；
-//! 5. 用户侧实现可以用 `gen_mcf2` 返回真正的 `TrMayCancel` future。
+//! # Protocol and generated-code tests
 //!
-//! # Integration tests for the workspace / session macro demo
-//!
-//! No real connection is opened. The tests check the injected service paths, the generated
-//! body enum round trips, the client proxy impl, the serving dispatch, and that user-side
-//! implementations can return real `TrMayCancel` futures via `gen_mcf2`.
-
-#![feature(impl_trait_in_assoc_type)]
+//! The actual exchange is covered by the `server` / `client` binaries over compio + UDS.
+//! These tests check interface paths, both body enums, and the generated impls.
 
 use core::{
     future::{Future, IntoFuture},
@@ -22,119 +14,21 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
-use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
+use abs_cancel::{NonCancellableToken, TrMayCancel};
 use abs_denco::{
     de::{TrDecodable, TrDecodableOwned},
     ser::TrEncodable,
 };
 use core_rpc_mptp_smux_v1::{
-    RpcResult, TrRpcInterface,
+    TrRpcInterface,
     client::{ClientProxy, TrRpcClientConfig},
-    serving::{RpcCallCtx, TrServingConfig},
+    serving::TrServingConfig,
 };
-use gen_mcf2::gen_may_cancel_future;
 use mp_denco::{MpDecoder, MpEncoder};
 use mptp_cs_smoke::{
-    __rpc_service_SessionService, __rpc_service_WorkspaceService, ApiV1, ApiV2, Session,
-    SessionService, Workspace, WorkspaceService, session_location, workspace_location,
+    __rpc_service_SessionService, __rpc_service_WorkspaceService, ApiV1, ApiV2, SessionService,
+    WorkspaceService,
 };
-
-/// 测试用的立即成功 future。
-#[allow(clippy::needless_lifetimes)]
-#[gen_may_cancel_future(Ready, pub(crate), new(pub(crate)))]
-async fn ready_<'f, T, TyTok>(value: T, cancel: TyTok) -> RpcResult<T>
-where
-    T: 'f,
-    TyTok: TrCancellationToken,
-{
-    let _ = cancel;
-    Result::Ok(value)
-}
-
-/// 工作区 service 的测试实现：方法立即返回伪造数据。
-struct MockWorkspaceService;
-
-impl WorkspaceService for MockWorkspaceService {
-    fn create_workspace(
-        &self,
-        name: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Workspace>> {
-        ReadyAsync::<'_, '_, Workspace>::new(Workspace { id: 1u64, name })
-    }
-
-    fn list_workspaces(&self) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Vec<Workspace>>> {
-        ReadyAsync::<'_, '_, Vec<Workspace>>::new(Vec::new())
-    }
-
-    fn get_workspace(
-        &self,
-        _id: u64,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Option<Workspace>>> {
-        ReadyAsync::<'_, '_, Option<Workspace>>::new(Option::None)
-    }
-
-    fn rename_workspace(
-        &self,
-        id: u64,
-        name: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Workspace>> {
-        ReadyAsync::<'_, '_, Workspace>::new(Workspace { id, name })
-    }
-
-    fn delete_workspace(
-        &self,
-        _id: u64,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<bool>> {
-        ReadyAsync::<'_, '_, bool>::new(true)
-    }
-}
-
-/// 会话 service 的测试实现。
-struct MockSessionService;
-
-impl SessionService for MockSessionService {
-    fn create_session(
-        &self,
-        workspace_id: u64,
-        title: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Session>> {
-        ReadyAsync::<'_, '_, Session>::new(Session {
-            id: 1u64,
-            workspace_id,
-            title,
-        })
-    }
-
-    fn list_sessions(
-        &self,
-        _workspace_id: u64,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Vec<Session>>> {
-        ReadyAsync::<'_, '_, Vec<Session>>::new(Vec::new())
-    }
-
-    fn get_session(
-        &self,
-        _id: u64,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Option<Session>>> {
-        ReadyAsync::<'_, '_, Option<Session>>::new(Option::None)
-    }
-
-    fn rename_session(
-        &self,
-        id: u64,
-        title: String,
-    ) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<Session>> {
-        ReadyAsync::<'_, '_, Session>::new(Session {
-            id,
-            workspace_id: 1u64,
-            title,
-        })
-    }
-
-    fn delete_session(&self, _id: u64) -> impl TrMayCancel<'_, MayCancelOutput = RpcResult<bool>> {
-        ReadyAsync::<'_, '_, bool>::new(true)
-    }
-}
 
 /// 用立即完成的执行器驱动纯内存 future。
 fn block_on_<TyFut>(future: TyFut) -> TyFut::Output
@@ -186,37 +80,28 @@ where
     .expect("解码应当成功")
 }
 
-/// 测试宏注入的 service 路径与 interface 路径能组合出正确 location。
-/// Test that injected service paths compose with interface paths.
+/// 测试 interface 宏注入两个 interface 的路径。
+/// Test that the interface macro injects both interface paths.
 ///
-/// - 手段：读取两个 mock 实现的 `SERVICE_PATH`，再用 `workspace_location` / `session_location` 拼接。
-/// - 判断：路径分别等于 `workspace` / `session` 与 `/api/v1/workspace` / `/api/v2/session`。
+/// - 手段：读取 `ApiV1::PATH` 与 `ApiV2::PATH`。
+/// - 判断：分别为 `api/v1` 与 `api/v2`。
 ///
-/// - Means: read both injected constants and compose them with the interface paths.
-/// - Verdict: they equal `workspace` / `session` and the expected full locations.
+/// - Means: read both generated `PATH` constants.
+/// - Verdict: they are `api/v1` and `api/v2`.
 #[test]
-fn service_paths_and_locations_() {
-    assert_eq!(MockWorkspaceService::SERVICE_PATH, "workspace");
-    assert_eq!(MockSessionService::SERVICE_PATH, "session");
-
-    assert_eq!(
-        workspace_location::<ApiV1, MockWorkspaceService>(),
-        "/api/v1/workspace"
-    );
-    assert_eq!(
-        session_location::<ApiV2, MockSessionService>(),
-        "/api/v2/session"
-    );
+fn interface_paths_() {
+    assert_eq!(ApiV1::PATH, "api/v1");
+    assert_eq!(ApiV2::PATH, "api/v2");
 }
 
 /// 测试 workspace body enum 的按值变体与 unit 变体。
 /// Test workspace body-enum by-value and unit variants.
 ///
-/// - 手段：编码 `Call::create_workspace` 与 `Call::list_workspaces`，再解回同一个 enum。
-/// - 判断：解出的名字是 `alpha`，unit 变体仍然是 `list_workspaces`。
+/// - 手段：编码 `Call::create_workspace` / `Call::list_workspaces` 再解回。
+/// - 判断：字段 `name` 保持 `alpha`，unit 变体仍是 `list_workspaces`。
 ///
-/// - Means: encode a by-value variant and a unit variant, then decode them back.
-/// - Verdict: the name is `alpha` and the unit variant stays `list_workspaces`.
+/// - Means: encode and decode a by-value variant and a unit variant.
+/// - Verdict: `name` stays `alpha` and the unit variant stays `list_workspaces`.
 #[test]
 fn workspace_body_enum_roundtrips_() {
     use __rpc_service_WorkspaceService::Call;
@@ -230,19 +115,16 @@ fn workspace_body_enum_roundtrips_() {
     }
 
     let listed = decode_owned_::<Call>(&encode_to_vec_(&Call::list_workspaces));
-    assert!(
-        matches!(listed, Call::list_workspaces),
-        "应当解出 list_workspaces 变体"
-    );
+    assert!(matches!(listed, Call::list_workspaces));
 }
 
 /// 测试 session body enum 的多字段变体。
 /// Test the multi-field session body-enum variant.
 ///
-/// - 手段：编码 `Call::create_session`，再解回。
+/// - 手段：编码 `Call::create_session` 再解回。
 /// - 判断：`workspace_id` 与 `title` 都保持不变。
 ///
-/// - Means: encode `Call::create_session` and decode it back.
+/// - Means: encode and decode `Call::create_session`.
 /// - Verdict: `workspace_id` and `title` are preserved.
 #[test]
 fn session_body_enum_roundtrips_() {
@@ -264,64 +146,41 @@ fn session_body_enum_roundtrips_() {
     }
 }
 
-/// 编译期验证客户端代理实现了 workspace service。
-/// Compile-time check that the client proxy implements the workspace service.
+/// 编译期验证客户端代理实现了两个 service trait。
+/// Compile-time check that the client proxy implements both service traits.
 #[allow(dead_code)]
-fn client_workspace_<'a, 'f, C, I>(
-    proxy: &'f ClientProxy<'a, C, I>,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Vec<Workspace>>> + 'f
+fn client_proxy_<'a, C, I>(proxy: &ClientProxy<'a, C, I>)
 where
-    'a: 'f,
     C: TrRpcClientConfig + Send + Sync + 'static,
-    <C as core_rpc_mptp_smux_v1::x_deps::abs_mptp::client::config::TrConfig>::SharedConn: Sync,
     I: TrRpcInterface + Send + Sync + 'static,
 {
     let _ = proxy.create_workspace("alpha".to_string());
-    proxy.list_workspaces()
+    let _ = proxy.list_sessions(1u64);
 }
 
-/// 编译期验证客户端代理实现了 session service。
-/// Compile-time check that the client proxy implements the session service.
+/// 编译期验证 `ApiV1` 的 worker 组包含两个 service。
+/// Compile-time check that `ApiV1` has a two-service worker group.
 #[allow(dead_code)]
-fn client_session_<'a, 'f, C, I>(
-    proxy: &'f ClientProxy<'a, C, I>,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<Vec<Session>>> + 'f
+fn workers_v1_<C, W, S>(workspace: W, session: S)
 where
-    'a: 'f,
-    C: TrRpcClientConfig + Send + Sync + 'static,
-    <C as core_rpc_mptp_smux_v1::x_deps::abs_mptp::client::config::TrConfig>::SharedConn: Sync,
-    I: TrRpcInterface + Send + Sync + 'static,
-{
-    let _ = proxy.get_session(1u64);
-    proxy.list_sessions(1u64)
-}
-
-/// 编译期验证 workspace dispatch 的签名与 body。
-/// Compile-time check for the workspace dispatch signature and body.
-#[allow(dead_code)]
-fn dispatch_workspace_<'a, 'f, S, C>(
-    service: &'f S,
-    ctx: &'f mut RpcCallCtx<'a, C>,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<()>> + 'f
-where
-    'a: 'f,
-    S: WorkspaceService,
     C: TrServingConfig,
-{
-    __rpc_service_WorkspaceService::dispatch_async(service, ctx)
-}
-
-/// 编译期验证 session dispatch 的签名与 body。
-/// Compile-time check for the session dispatch signature and body.
-#[allow(dead_code)]
-fn dispatch_session_<'a, 'f, S, C>(
-    service: &'f S,
-    ctx: &'f mut RpcCallCtx<'a, C>,
-) -> impl TrMayCancel<'f, MayCancelOutput = RpcResult<()>> + 'f
-where
-    'a: 'f,
+    W: WorkspaceService,
     S: SessionService,
-    C: TrServingConfig,
 {
-    __rpc_service_SessionService::dispatch_async(service, ctx)
+    let mut workers = ApiV1::workers::<C, _, _>(workspace, session);
+    let _ = workers.routes();
+    let _ = workers.run_async();
+}
+
+/// 编译期验证 `ApiV2` 的 worker 组只包含 workspace。
+/// Compile-time check that `ApiV2` only has a workspace worker.
+#[allow(dead_code)]
+fn workers_v2_<C, W>(workspace: W)
+where
+    C: TrServingConfig,
+    W: WorkspaceService,
+{
+    let mut workers = ApiV2::workers::<C, _>(workspace);
+    let _ = workers.routes();
+    let _ = workers.run_async();
 }

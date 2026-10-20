@@ -1,6 +1,7 @@
 # 宏展开观察记录
 
-本文件摘录 `just expand` 生成的关键片段，完整输出在：
+本文件摘录 `just expand` 生成的关键片段；interface 宏现已可用，但本快照主要记录
+service 宏的展开。完整输出在：
 
 ```text
 .tmp/expanded_rpc_services.rs
@@ -146,7 +147,7 @@ pub mod __rpc_service_WorkspaceService {
 
 | 部分 | 说明 |
 |---|---|
-| 用户手写 | `Workspace` / `Session`、两个 service trait、interface、mock 实现 |
+| 用户手写 | `Workspace` / `Session`、两个 service trait、服务端业务实现、compio + UDS 装配 |
 | 宏生成 | `SERVICE_PATH`、`Call` enum、客户端 impl、dispatch wrapper |
 | denco 派生 | 每个 body enum 的 `TrEncodable` / `TrDecodable` 状态机 |
 | gen_mcf2 | 每个 dispatch 的具名 future、`Future` / `TrMayCancel` / 工厂实现 |
