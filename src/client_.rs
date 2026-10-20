@@ -22,7 +22,7 @@ use mm_ptr::{Shared, x_deps::abs_mm};
 use mptp_core::{
     access_method::AccessMethod,
     client::{Client, TrClienAllocConfig, TrClient, TrSession, config::TrClientConfig},
-    messaging::{Nothing, Request, Response},
+    messaging::{RequestBuilder, ResponseParser},
     specs::Status,
 };
 use smux_v1::{
@@ -61,9 +61,10 @@ where
 
     type SharedConn = Shared<DemoConn<Tx, Rx>, CoreAlloc>;
 
-    type Request = Request<Nothing, Nothing>;
-
-    type Response = Response<Nothing, Nothing>;
+    /// 本 demo 不涉及「默认服务垛口」：每次调用都显式给出目标 dock。
+    fn default_serving_dock() -> Dock {
+        Dock::new(u32::from(mptp_core::K_DEFAULT_SERVING_DOCK))
+    }
 }
 
 /// 向 `remote_dock` 发一次 `View /hello` 请求，返回对端给出的状态码。
@@ -81,20 +82,30 @@ where
     Tx: TrBuffWrite<u8> + TrProducerState + 'static,
     Rx: TrBuffRead<u8> + 'static,
 {
-    let client = Client::<DemoClientCfg<Tx, Rx>>::new(conn, Dock::new(remote_dock));
-    let request: Request<Nothing, Nothing> = Request::new(AccessMethod::View, "/hello");
+    let client = Client::<DemoClientCfg<Tx, Rx>>::new(conn);
 
     let mut session = client
-        .request_async(request)
+        .open_to_async(Dock::new(remote_dock))
         .may_cancel_with(NonCancellableToken::new())
         .await
-        .map_err(|err| anyhow!("发起请求失败: {err:?}"))?;
+        .map_err(|err| anyhow!("建流失败: {err}"))?;
 
-    let prefix = session
-        .recv_resp_header_async()
+    let (tx, rx) = session.split();
+
+    // `View /hello`：没有请求体，也不推续流。
+    RequestBuilder::new()
+        .method(AccessMethod::View)
+        .path("/hello")
+        .send_async(tx, NonCancellableToken::new())
+        .await
+        .map_err(|err| anyhow!("写出请求失败: {err}"))?;
+
+    let mut parser = ResponseParser::new(rx, AccessMethod::View);
+    let status = parser
+        .status_async()
         .may_cancel_with(NonCancellableToken::new())
         .await
         .map_err(|err| anyhow!("接收响应失败: {err}"))?;
 
-    Result::Ok(prefix.status())
+    Result::Ok(status)
 }

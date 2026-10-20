@@ -21,8 +21,7 @@ use abs_smux::{
 use anyhow::{Result, anyhow};
 use mptp_core::{
     ServingPrepCtx, TrPrepFactory,
-    access_method::AccessMethod,
-    messaging::{Nothing, Request, Response},
+    messaging::{ResponseBuilder, request::RequestParser},
     routing::prefix_router::Router,
     serving::{
         TrServingAllocConfig, TrServingConfig,
@@ -30,7 +29,7 @@ use mptp_core::{
         handler::{FlowCtrl, HandlerChain, HandlerError, TrReqHandler},
         server::{Server, SessionContext},
     },
-    specs::{Headers, Status},
+    specs::Status,
 };
 use mm_ptr::x_deps::abs_mm;
 use smux_v1::x_deps::{abs_buff, abs_smux, mm_ptr};
@@ -59,10 +58,6 @@ where
     type AllocCfg = DemoServingAllocCfg;
 
     type DefaultPrepFactory = DemoServingPrepFactory<Tx, Rx>;
-
-    type Request = Request<Nothing, Nothing>;
-
-    type Response = Response<Nothing, Nothing>;
 }
 
 /// 一个最简单的 handler：无论请求什么，都回 `200 OK` 并终止链。
@@ -71,30 +66,25 @@ where
 /// 这样 `gen_may_cancel_future` 只需处理函数自己的泛型参数。
 pub struct HelloHandler;
 
-// handler 的入参本来就宽（请求信息 + 双向半边 + 上下文 + 令牌），拆结构体只会让
-// 每个 handler 多一层解构。
-#[allow(clippy::too_many_arguments)]
 #[gen_may_cancel_future(HandleHello, pub, new(pub(crate)))]
-async fn handle_hello_async_<'h, Tx, Rx, TyTok>(
+async fn handle_hello_async_<'h, 'p, Tx, Rx, TyTok>(
     _handler: &'h HelloHandler,
-    _method: AccessMethod,
-    _location: &'h str,
-    _headers: &'h mut Headers,
+    _req: &'h mut RequestParser<'p, ChannelRx<DemoServingCfg<Tx, Rx>>>,
     _tx: &'h mut ChannelTx<DemoServingCfg<Tx, Rx>>,
-    _rx: &'h mut ChannelRx<DemoServingCfg<Tx, Rx>>,
     _context: &'h mut SessionContext,
     cancel: TyTok,
-) -> Result<FlowCtrl<Response<Nothing, Nothing>>, HandlerError>
+) -> Result<FlowCtrl, HandlerError>
 where
+    'p: 'h,
     Tx: TrBuffWrite<u8> + TrProducerState + 'static,
     Rx: TrBuffRead<u8> + 'static,
     TyTok: TrCancellationToken,
 {
     let _ = cancel;
-    Result::Ok(FlowCtrl::Ceased(Option::Some(Response::<
-        Nothing,
-        Nothing,
-    >::new(Status::Ok))))
+    // 回复也走装配器：状态码 + （这里没有的）头与体，由框架代写。
+    Result::Ok(FlowCtrl::Ceased(Option::Some(ResponseBuilder::new(
+        Status::Ok,
+    ))))
 }
 
 impl<Tx, Rx> TrReqHandler<DemoServingCfg<Tx, Rx>> for HelloHandler
@@ -102,19 +92,16 @@ where
     Tx: TrBuffWrite<u8> + TrProducerState + 'static,
     Rx: TrBuffRead<u8> + 'static,
 {
-    fn handle_async<'h>(
+    fn handle_async<'h, 'p>(
         &'h self,
-        method: AccessMethod,
-        location: &'h str,
-        headers: &'h mut Headers,
+        req: &'h mut RequestParser<'p, ChannelRx<DemoServingCfg<Tx, Rx>>>,
         tx: &'h mut ChannelTx<DemoServingCfg<Tx, Rx>>,
-        rx: &'h mut ChannelRx<DemoServingCfg<Tx, Rx>>,
         context: &'h mut SessionContext,
-    ) -> impl TrMayCancel<
-        'h,
-        MayCancelOutput = Result<FlowCtrl<Response<Nothing, Nothing>>, HandlerError>,
-    > {
-        HandleHelloAsync::new(self, method, location, headers, tx, rx, context)
+    ) -> impl TrMayCancel<'h, MayCancelOutput = Result<FlowCtrl, HandlerError>>
+    where
+        'p: 'h,
+    {
+        HandleHelloAsync::new(self, req, tx, context)
     }
 }
 
