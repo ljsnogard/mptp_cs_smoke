@@ -12,19 +12,33 @@ use anyhow::{Result, anyhow};
 use compio::net::UnixListener;
 use core_rpc_mptp_smux_v1::{
     CoreAlloc, RpcError, RpcResult, ServingConfig, TrRpcInterface,
-    serving::RpcRouter,
     x_deps::{abs_mptp::spec::Status, abs_smux::conn::TrConnection, futures},
 };
 use gen_mcf2::gen_may_cancel_future;
 use mm_ptr::Shared;
 use mptp_cs_smoke::{ApiV1, ApiV2, Session, SessionService, Workspace, WorkspaceService};
-use mptp_smux::serving::{MptpServer, Router};
+use mptp_smux::serving::{MptpServer, TrPathRouter};
+use rpc_router_trie::RpcRouter;
 use smux_v1::connection::Dock;
 
 use crate::conn::{Conn, Role, build_conn};
 
 /// 服务端配置。
 type SrvCfg = ServingConfig<Conn>;
+
+/// 只有一个下游 handler 的顶层路径路由。
+///
+/// `mptp_smux` 只保留 `TrPathRouter` 契约；本示例不做顶层多路径分派，所有请求都交给同一个
+/// `RpcRouterHandler`，interface / service 两级匹配仍在 `rpc_router_trie` 内完成。
+struct SingleHandler_<H>(H);
+
+impl<H> TrPathRouter for SingleHandler_<H> {
+    type Handler = H;
+
+    fn match_path<'f>(&'f self, _path: &'f str) -> Option<&'f Self::Handler> {
+        Option::Some(&self.0)
+    }
+}
 
 /// 协议约定的服务垛口。
 const K_DOCK: u32 = 0x80u32;
@@ -281,8 +295,7 @@ pub async fn serve(socket: &Path) -> Result<()> {
     let mut router = RpcRouter::<SrvCfg>::new();
     router.add_interface(ApiV1::PATH, workers_v1.routes())?;
     router.add_interface(ApiV2::PATH, workers_v2.routes())?;
-    let mut mptp_router = Router::new();
-    mptp_router.add_target("", router);
+    let mptp_router = SingleHandler_(router.into_handler());
     let server = MptpServer::<SrvCfg, _>::new(mptp_router);
 
     let server_fut = server
