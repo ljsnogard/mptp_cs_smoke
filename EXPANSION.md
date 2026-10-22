@@ -1,7 +1,7 @@
 # 宏展开观察记录
 
-本文件摘录 `just expand` 生成的关键片段；interface 宏现已可用，但本快照主要记录
-service 宏的展开。完整输出在：
+本文件摘录 `just expand` 生成的关键片段；服务端组织已改为用户显式调用
+`Router` / `RpcRouter`，宏不再生成 worker 组。完整输出在：
 
 ```text
 .tmp/expanded_rpc_services.rs
@@ -87,22 +87,22 @@ Call::get_workspace { id } => {
 
 ```rust
 impl<'__a, __C, __I> WorkspaceService
-    for ::core_rpc_mptp_smux_v1::client::ClientProxy<'__a, __C, __I>
+    for ::rpc_core_v1::client::ClientProxy<'__a, __C, __I>
 where
-    __C: ::core_rpc_mptp_smux_v1::client::TrRpcClientConfig + Send + Sync + 'static,
-    <__C as ::core_rpc_mptp_smux_v1::x_deps::abs_mptp::client::config::TrConfig>::SharedConn: Sync,
-    __I: ::core_rpc_mptp_smux_v1::TrRpcInterface + Send + Sync + 'static,
+    __C: ::rpc_core_v1::client::TrRpcClientConfig + Send + Sync + 'static,
+    <__C as ::rpc_core_v1::x_deps::abs_mptp::client::config::TrConfig>::SharedConn: Sync,
+    __I: ::rpc_core_v1::messaging::TrRpcInterface + Send + Sync + 'static,
 {
     fn create_workspace(
         &self,
         name: String,
-    ) -> impl ::core_rpc_mptp_smux_v1::x_deps::abs_cancel::TrMayCancel<
+    ) -> impl ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel<
         '_,
-        MayCancelOutput = ::core_rpc_mptp_smux_v1::RpcResult<Workspace>,
+        MayCancelOutput = ::rpc_core_v1::messaging::RpcResult<Workspace>,
     > {
         let request: __rpc_service_WorkspaceService::Call =
             __rpc_service_WorkspaceService::Call::create_workspace { name };
-        ::core_rpc_mptp_smux_v1::client::call_unary_async::<
+        ::rpc_core_v1::client::call_unary_async::<
             __C,
             __I,
             __rpc_service_WorkspaceService::Call,
@@ -119,19 +119,48 @@ where
 
 ## 4. 服务端 dispatch
 
+trait 里多出一个隐藏的默认方法：
+
+```rust
+pub trait WorkspaceService: Send + Sync {
+    const SERVICE_PATH: &'static str = "workspace";
+
+    #[doc(hidden)]
+    fn __rpc_dispatch_async<'__f, __C, __X>(
+        &'__f self,
+        ctx: &'__f mut __X,
+    ) -> impl ::rpc_core_v1::x_deps::abs_cancel::TrMayCancel<
+        '__f,
+        MayCancelOutput = ::rpc_core_v1::messaging::RpcResult<()>,
+    > + '__f
+    where
+        Self: ::core::marker::Sized + '__f,
+        __C: '__f,
+        __X: ::rpc_core_v1::x_deps::abs_rpc_serv::service::TrRpcCallCtx<
+            __C,
+            Err = ::rpc_core_v1::messaging::RpcError,
+        > + '__f,
+    {
+        __rpc_service_WorkspaceService::dispatch_async(self, ctx)
+    }
+}
+```
+
+隐藏模块里的 dispatch 现在泛型于上下文 `__X`，不再绑定 `RpcCallCtx`：
+
 ```rust
 pub mod __rpc_service_WorkspaceService {
     // ...
-    pub fn dispatch_async<'__a, '__f, __S, __C>(
+    pub fn dispatch_async<'__f, __S, __C, __X>(
         service: &'__f __S,
-        ctx: &'__f mut RpcCallCtx<'__a, __C>,
+        ctx: &'__f mut __X,
     ) -> impl TrMayCancel<'__f, MayCancelOutput = RpcResult<()>> + '__f
     where
-        '__a: '__f,
-        __S: WorkspaceService,
-        __C: TrServingConfig,
+        __S: WorkspaceService + '__f,
+        __C: '__f,
+        __X: TrRpcCallCtx<__C, Err = RpcError> + '__f,
     {
-        DispatchAsync::<'__a, '__f, '__f, __S, __C>::new(service, ctx)
+        DispatchAsync::<'__f, '__f, __S, __C, __X>::new(service, ctx)
     }
 }
 ```
@@ -143,14 +172,51 @@ pub mod __rpc_service_WorkspaceService {
 2. `match` 方法变体，调用 `service.<method>(...)`；
 3. 成功写 `200 Ok`，失败按 `RpcError::status()` 写错误状态。
 
-## 5. 生成规模
+## 5. `service_of` 与显式组织
+
+`#[rpc(service_of(ApiV1))]` 为服务端 impl 类型补一个 `TrRpcService` 实现：
+
+```rust
+impl<__C> ::rpc_core_v1::x_deps::abs_rpc_serv::service::TrRpcService<
+    ApiV1,
+    __C,
+> for WorkspaceServiceImpl
+where
+    ApiV1: ::rpc_core_v1::messaging::TrRpcInterface,
+{
+    const SERVICE_PATH: &'static str = <WorkspaceServiceImpl as WorkspaceService>::SERVICE_PATH;
+    type Err = ::rpc_core_v1::messaging::RpcError;
+
+    fn dispatch_async<'__f, __X>(&'__f self, ctx: &'__f mut __X)
+        -> impl TrMayCancel<'__f, MayCancelOutput = Result<(), Self::Err>> + '__f
+    where
+        __C: '__f,
+        __X: TrRpcCallCtx<__C, Err = Self::Err> + '__f,
+    {
+        <WorkspaceServiceImpl as WorkspaceService>::__rpc_dispatch_async::<__C, __X>(self, ctx)
+    }
+}
+```
+
+服务端装配（`src/server.rs`）自己写：
+
+```rust
+let router = Router::<SrvCfg, _>::new()
+    .call(|ctx| RpcRouter::<ApiV1>::new(ctx)
+        .add_service::<WorkspaceServiceImpl>(move |_| WorkspaceServiceImpl::new_(store.clone()))
+        .add_service::<SessionServiceImpl>(move |_| SessionServiceImpl::new_(store.clone())))
+    .call(|ctx| RpcRouter::<ApiV2>::new(ctx)
+        .add_service::<WorkspaceServiceImpl>(move |_| WorkspaceServiceImpl::new_(store)));
+let server = MptpServer::<SrvCfg, _>::new(router);
+```
+
+## 6. 生成规模
 
 | 部分 | 说明 |
 |---|---|
-| 用户手写 | `Workspace` / `Session`、两个 service trait、服务端业务实现、compio + UDS 装配 |
-| 宏生成 | `SERVICE_PATH`、`Call` enum、客户端 impl、dispatch wrapper |
+| 用户手写 | `Workspace` / `Session`、两个 service trait、服务端业务实现、`Router` / `RpcRouter` 装配 |
+| 宏生成 | `SERVICE_PATH`、隐藏 dispatch 方法、`Call` enum、客户端 impl、dispatch wrapper、`service_of` 的 `TrRpcService` impl |
 | denco 派生 | 每个 body enum 的 `TrEncodable` / `TrDecodable` 状态机 |
 | gen_mcf2 | 每个 dispatch 的具名 future、`Future` / `TrMayCancel` / 工厂实现 |
 
-完整展开约 1.18 万行；其中业务相关、值得人工检查的只有前四节列出的部分，其余是派生宏与
-future 状态机的样板。
+完整展开仍以派生宏与 future 状态机为主；业务相关、值得人工检查的是前五节列出的部分。

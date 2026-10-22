@@ -1,4 +1,4 @@
-//! 服务端：实现 workspace / session 两个 service，把两个 interface 注册到 RPC router。
+//! 服务端：实现 workspace / session 两个 service，并用 `Router` / `RpcRouter` 显式组织。
 
 use core::future::IntoFuture;
 use std::{
@@ -10,35 +10,23 @@ use std::{
 use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 use anyhow::{Result, anyhow};
 use compio::net::UnixListener;
-use core_rpc_mptp_smux_v1::{
-    CoreAlloc, RpcError, RpcResult, ServingConfig, TrRpcInterface,
-    x_deps::{abs_mptp::spec::Status, abs_smux::conn::TrConnection, futures},
-};
 use gen_mcf2::gen_may_cancel_future;
 use mm_ptr::Shared;
 use mptp_cs_smoke::{ApiV1, ApiV2, Session, SessionService, Workspace, WorkspaceService};
-use mptp_smux::serving::{MptpServer, TrPathRouter};
-use rpc_router_trie::RpcRouter;
+use mptp_smux::serving::{MptpServer, Router};
+use rpc_core_v1::{
+    ServingConfig,
+    messaging::{RpcError, RpcResult},
+    serving::RpcRouter,
+    x_deps::{abs_mm::CoreAlloc, abs_mptp::spec::Status, abs_smux::conn::TrConnection},
+};
+use rpc_svc_macro::rpc;
 use smux_v1::connection::Dock;
 
 use crate::conn::{Conn, Role, build_conn};
 
 /// 服务端配置。
 type SrvCfg = ServingConfig<Conn>;
-
-/// 只有一个下游 handler 的顶层路径路由。
-///
-/// `mptp_smux` 只保留 `TrPathRouter` 契约；本示例不做顶层多路径分派，所有请求都交给同一个
-/// `RpcRouterHandler`，interface / service 两级匹配仍在 `rpc_router_trie` 内完成。
-struct SingleHandler_<H>(H);
-
-impl<H> TrPathRouter for SingleHandler_<H> {
-    type Handler = H;
-
-    fn match_path<'f>(&'f self, _path: &'f str) -> Option<&'f Self::Handler> {
-        Option::Some(&self.0)
-    }
-}
 
 /// 协议约定的服务垛口。
 const K_DOCK: u32 = 0x80u32;
@@ -180,6 +168,8 @@ impl WorkspaceServiceImpl {
     }
 }
 
+#[rpc(service_of(ApiV1))]
+#[rpc(service_of(ApiV2))]
 impl WorkspaceService for WorkspaceServiceImpl {
     fn create_workspace(
         &self,
@@ -229,6 +219,7 @@ impl SessionServiceImpl {
     }
 }
 
+#[rpc(service_of(ApiV1))]
 impl SessionService for SessionServiceImpl {
     fn create_session(
         &self,
@@ -286,40 +277,31 @@ pub async fn serve(socket: &Path) -> Result<()> {
     let mut binding = shared.bind_async(Dock::new(K_DOCK)).await?;
 
     let store = Arc::new(Mutex::new(Store::default()));
-    let mut workers_v1 = ApiV1::workers::<SrvCfg, _, _>(
-        WorkspaceServiceImpl::new_(store.clone()),
-        SessionServiceImpl::new_(store.clone()),
-    );
-    let mut workers_v2 = ApiV2::workers::<SrvCfg, _>(WorkspaceServiceImpl::new_(store));
 
-    let mut router = RpcRouter::<SrvCfg>::new();
-    router.add_interface(ApiV1::PATH, workers_v1.routes())?;
-    router.add_interface(ApiV2::PATH, workers_v2.routes())?;
-    let mptp_router = SingleHandler_(router.into_handler());
-    let server = MptpServer::<SrvCfg, _>::new(mptp_router);
+    // 服务端的组织完全由使用者完成：每个 interface 一个 `RpcRouter`，再用顶层 `Router`
+    // 按 interface 前缀登记。宏只提供 service 的 dispatch 与路径。
+    let router = Router::<SrvCfg, _>::new()
+        .call(|ctx| {
+            RpcRouter::<ApiV1>::new(ctx)
+                .add_service::<WorkspaceServiceImpl>({
+                    let store = store.clone();
+                    move |_| WorkspaceServiceImpl::new_(store)
+                })
+                .add_service::<SessionServiceImpl>({
+                    let store = store.clone();
+                    move |_| SessionServiceImpl::new_(store)
+                })
+        })
+        .call(|ctx| {
+            RpcRouter::<ApiV2>::new(ctx)
+                .add_service::<WorkspaceServiceImpl>(move |_| WorkspaceServiceImpl::new_(store))
+        });
+    let server = MptpServer::<SrvCfg, _>::new(router);
 
-    let server_fut = server
+    server
         .serve_listener_async(&mut binding, K_LISTEN_RESERVE)
         .may_cancel_with(NonCancellableToken::new())
-        .into_future();
-    let workers_fut = futures::future::join(
-        workers_v1
-            .run_async()
-            .may_cancel_with(NonCancellableToken::new())
-            .into_future(),
-        workers_v2
-            .run_async()
-            .may_cancel_with(NonCancellableToken::new())
-            .into_future(),
-    );
-    futures::pin_mut!(server_fut, workers_fut);
-    match futures::future::select(server_fut, workers_fut).await {
-        futures::future::Either::Left((result, _)) => {
-            result.map_err(|err| anyhow!("监听失败：{err}"))
-        }
-        futures::future::Either::Right(((v1, v2), _)) => {
-            v1.map_err(|err| anyhow!("ApiV1 worker 失败：{err}"))?;
-            v2.map_err(|err| anyhow!("ApiV2 worker 失败：{err}"))
-        }
-    }
+        .into_future()
+        .await
+        .map_err(|err| anyhow!("监听失败：{err}"))
 }

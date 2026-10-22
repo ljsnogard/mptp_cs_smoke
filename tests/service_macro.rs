@@ -19,15 +19,14 @@ use abs_denco::{
     de::{TrDecodable, TrDecodableOwned},
     ser::TrEncodable,
 };
-use core_rpc_mptp_smux_v1::{
-    TrRpcInterface,
-    client::{ClientProxy, TrRpcClientConfig},
-    serving::TrServingConfig,
-};
 use mp_denco::{MpDecoder, MpEncoder};
 use mptp_cs_smoke::{
     __rpc_service_SessionService, __rpc_service_WorkspaceService, ApiV1, ApiV2, SessionService,
     WorkspaceService,
+};
+use rpc_core_v1::{
+    client::{ClientProxy, TrRpcClientConfig},
+    messaging::TrRpcInterface,
 };
 
 /// 用立即完成的执行器驱动纯内存 future。
@@ -156,31 +155,4 @@ where
 {
     let _ = proxy.create_workspace("alpha".to_string());
     let _ = proxy.list_sessions(1u64);
-}
-
-/// 编译期验证 `ApiV1` 的 worker 组包含两个 service。
-/// Compile-time check that `ApiV1` has a two-service worker group.
-#[allow(dead_code)]
-fn workers_v1_<C, W, S>(workspace: W, session: S)
-where
-    C: TrServingConfig,
-    W: WorkspaceService,
-    S: SessionService,
-{
-    let mut workers = ApiV1::workers::<C, _, _>(workspace, session);
-    let _ = workers.routes();
-    let _ = workers.run_async();
-}
-
-/// 编译期验证 `ApiV2` 的 worker 组只包含 workspace。
-/// Compile-time check that `ApiV2` only has a workspace worker.
-#[allow(dead_code)]
-fn workers_v2_<C, W>(workspace: W)
-where
-    C: TrServingConfig,
-    W: WorkspaceService,
-{
-    let mut workers = ApiV2::workers::<C, _>(workspace);
-    let _ = workers.routes();
-    let _ = workers.run_async();
 }

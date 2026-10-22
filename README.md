@@ -4,8 +4,9 @@
 [`rpc_demo`](../mptp_rpc/rpc_demo) 相同：workspace / session 两个 service，`ApiV1` 同时
 包含两者，`ApiV2` 只包含 workspace。
 
-客户端代理、body enum、服务端 dispatch、worker 与 interface 契约全部由
-[`rpc_svc_macro`](../mptp_rpc/rpc_svc_macro) 生成；客户端和服务端各自是独立进程。
+客户端代理、body enum、服务端 dispatch 与 interface 契约由
+[`rpc_svc_macro`](../mptp_rpc/rpc_svc_macro) 生成；服务端如何组织 service 由使用者显式
+调用 `Router` / `RpcRouter` 完成。客户端和服务端各自是独立进程。
 
 ---
 
@@ -57,15 +58,18 @@ pub struct ApiV2;
 宏负责：
 
 - 两个 service 的 `SERVICE_PATH`、owned body enum、客户端代理 impl、服务端 dispatch；
-- 每 service 的 `Worker`（有界队列 + `route()` + `run_async()`）；
-- 两个 interface 的 `TrRpcInterface` / `ServiceSelector` / `workers(...)`。
+- 两个 interface 的 `TrRpcInterface` / `ServiceSelector`；
+- 服务端 impl 上的 `#[rpc(service_of(ApiV1))]` / `#[rpc(service_of(ApiV2))]` 关联；
+- 不再生成 `Worker`、队列或 interface worker 组。
 
 ## 3. 传输与运行时
 
 [`src/conn.rs`](src/conn.rs) 把 compio 的 `UnixStream` 接到 `buffex_compio_adapt` 的
 `BuffRead` / `BuffWrite`，再握手成 `smux_v1` 连接。
 
-- [`src/server.rs`](src/server.rs) 实现两个 service，注册 `ApiV1` 与 `ApiV2` 的 worker 组；
+- [`src/server.rs`](src/server.rs) 实现两个 service，并用
+  `Router::new().call(|ctx| RpcRouter::<ApiV1>::new(ctx).add_service::<Impl>(...))`
+  显式注册 `ApiV1` 与 `ApiV2`；
 - [`src/client.rs`](src/client.rs) 用宏生成的代理跑一轮 workspace / session CRUD，再通过
   `ApiV2` 验证多 interface 路由。
 

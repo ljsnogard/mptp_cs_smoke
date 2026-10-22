@@ -1,17 +1,19 @@
 //! `mptp_cs_smoke` 的协议层：workspace / session 两个 service 与两个 interface。
 //!
 //! 这里只写「客户端和服务端都同意什么」：业务类型、方法签名、路径。客户端代理、body
-//! enum、服务端 dispatch、worker 与 interface 契约全部由 `rpc_svc_macro` 生成。
+//! enum、服务端 dispatch 与 interface 契约由 `rpc_svc_macro` 生成；服务端如何组织
+//! service 由 `server.rs` 显式调用 `Router` / `RpcRouter` 完成。
 //!
 //! # `mptp_cs_smoke`: the wire contract shared by the compio client and server
 //!
 //! This module declares the workspace / session business types, the two service traits and
-//! the two interfaces. Generated code comes from `rpc_svc_macro`.
+//! the two interfaces. Generated code comes from `rpc_svc_macro`; service organization is
+//! explicit user code in `server.rs`.
 
 #![feature(impl_trait_in_assoc_type)]
 
 use abs_cancel::TrMayCancel;
-use core_rpc_mptp_smux_v1::RpcResult;
+use rpc_core_v1::messaging::RpcResult;
 use rpc_svc_macro::rpc;
 
 /// 工作区。

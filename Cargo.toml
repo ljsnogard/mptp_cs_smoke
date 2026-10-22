@@ -14,8 +14,6 @@ members = ["."]
 mptp_smux = { path = "../mptp_rpc/mptp_smux" }
 # RPC 运行时契约与宏。两者都是本机 mptp_rpc workspace 的成员。
 rpc_core_v1 = { path = "../mptp_rpc/rpc_core_v1", default-features = false, features = ["rt-compio"] }
-# 前缀树 router 实现已从 core 拆出；本示例用它作为缺省 router。
-rpc_router_trie = { path = "../mptp_rpc/rpc_router_trie", default-features = false }
 rpc_svc_macro = { path = "../mptp_rpc/rpc_svc_macro" }
 
 # UDS + smux_v1 + compio 设备适配。
