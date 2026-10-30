@@ -5,6 +5,7 @@ edition = "2024"
 description = "用 rpc_svc_macro 在 compio + UDS 上搭建的 RPC 客户端/服务端示例。"
 readme = "README.md"
 publish = false
+license = "AGPL-3.0-or-later"
 
 # 本 crate 是独立 workspace：协议层走宏，传输层固定为 compio + Unix domain socket。
 [workspace]
@@ -17,7 +18,8 @@ rpc_core_v1 = { path = "../mptp_rpc/rpc_core_v1", default-features = false, feat
 rpc_svc_macro = { path = "../mptp_rpc/rpc_svc_macro" }
 
 # UDS + smux_v1 + compio 设备适配。
-smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
+# smux_v1 = { git = "https://gitee.com/lino_snsalias/smux_v1.rs.git", default-features = false }
+smux_v1 = { path = "../smux_v1/smux_v1", default-features = false }
 buffex_compio_adapt = { path = "../buffex.rs/buffex_compio_adapt" }
 
 mm_ptr = { git = "https://gitee.com/lino_snsalias/mm_ptr.git", branch = "dev/0.2.0" }
@@ -39,3 +41,11 @@ mp_denco = { git = "https://gitee.com/lino_snsalias/denco.rs.git" }
 # 保证 `abs_buff` / `buffex` 与 `mptp_smux` 看到的是同一个 crate 实例。
 [patch."https://gitee.com/lino_snsalias/buffex.rs.git"]
 abs_buff = { path = "../buffex.rs/abs_buff" }
+
+# **把 `abs_smux` 统一到本机同级的那一份**。`abs_mptp` 取 git 版 `abs_smux`，而
+# `smux_v1`（本 crate 已切到 path 依赖）取 `../smux_v1/abs_smux`；不统一就会出现两个
+# `abs_smux` 实例——`MuxConnection` 实现的是 path 版的 `TrConnection`，而
+# `mptp_smux` / `rpc_core_v1` 的约束来自 git 版，两者「同名不同源」，所有相关 trait
+# 约束都对不上。patch 必须按 **git 源**写：被替换的是 `abs_mptp` 的依赖。
+[patch."https://gitee.com/lino_snsalias/smux_v1.rs.git"]
+abs_smux = { path = "../smux_v1/abs_smux" }

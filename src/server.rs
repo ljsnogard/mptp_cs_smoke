@@ -7,19 +7,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-use abs_cancel::{NonCancellableToken, TrCancellationToken, TrMayCancel};
 use anyhow::{Result, anyhow};
 use compio::net::UnixListener;
-use gen_mcf2::gen_may_cancel_future;
-use mm_ptr::Shared;
 use mptp_cs_smoke::{ApiV1, ApiV2, Session, SessionService, Workspace, WorkspaceService};
-use mptp_smux::serving::{MptpServer, Router};
-use rpc_core_v1::{
-    ServingConfig,
-    messaging::{RpcError, RpcResult},
-    serving::RpcRouter,
-    x_deps::{abs_mm::CoreAlloc, abs_mptp::spec::Status, abs_smux::conn::TrConnection},
-};
+use rpc_core_v1::preludes::*;
 use rpc_svc_macro::rpc;
 use smux_v1::connection::Dock;
 
