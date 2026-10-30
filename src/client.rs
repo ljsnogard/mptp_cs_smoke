@@ -2,12 +2,9 @@
 
 use std::path::Path;
 
-use abs_cancel::{NonCancellableToken, TrMayCancel};
 use anyhow::{Result, ensure};
-use mm_ptr::Shared;
 use mptp_cs_smoke::{ApiV1, ApiV2, SessionService, WorkspaceService};
-use mptp_smux::client::MptpClient;
-use rpc_core_v1::{ClientConfig, client::TrRpcClientExt, x_deps::abs_mm::CoreAlloc};
+use rpc_core_v1::preludes::*;
 
 use crate::conn::{Conn, Role, build_conn, connect};
 

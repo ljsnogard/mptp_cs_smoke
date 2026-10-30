@@ -12,12 +12,11 @@
 
 #![feature(impl_trait_in_assoc_type)]
 
-use abs_cancel::TrMayCancel;
-use rpc_core_v1::messaging::RpcResult;
+use rpc_core_v1::preludes::*;
 use rpc_svc_macro::rpc;
 
 /// 工作区。
-#[derive(Clone, Debug, Eq, PartialEq, denco_macro::TrEncodable, denco_macro::TrDecodable)]
+#[derive(Clone, Debug, Eq, PartialEq, TrEncodable, TrDecodable)]
 pub struct Workspace {
     /// 工作区 ID。
     pub id: u64,
@@ -27,7 +26,7 @@ pub struct Workspace {
 }
 
 /// 会话。
-#[derive(Clone, Debug, Eq, PartialEq, denco_macro::TrEncodable, denco_macro::TrDecodable)]
+#[derive(Clone, Debug, Eq, PartialEq, TrEncodable, TrDecodable)]
 pub struct Session {
     /// 会话 ID。
     pub id: u64,
